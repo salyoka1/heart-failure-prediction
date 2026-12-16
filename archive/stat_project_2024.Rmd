@@ -1,0 +1,553 @@
+---
+title: "Untitled"
+author: "sally badr"
+date: "2024-04-17"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## R Markdown
+
+This is an R Markdown document. Markdown is a simple formatting syntax for authoring HTML, PDF, and MS Word documents. For more details on using R Markdown see <http://rmarkdown.rstudio.com>.
+
+When you click the **Knit** button a document will be generated that includes both content as well as the output of any embedded R code chunks within the document. You can embed an R code chunk like this:
+
+```{r cars}
+summary(cars)
+```
+
+## Including Plots
+
+You can also embed plots, for example:
+
+```{r pressure, echo=FALSE}
+plot(pressure)
+```
+
+Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.
+# libraries
+```{r}
+library(randomForest)
+library(rpart)
+library(rpart.plot)
+library(ggplot2)
+library(stats)
+library(caret)
+library(pROC)
+```
+# data 
+```{r}
+zip_path <- "data/heart+failure+clinical+records (1).zip"
+contents <- unzip(zip_path, list = TRUE)
+csv_file <- unzip(zip_path, files = "heart_failure_clinical_records_dataset.csv", exdir = tempdir())
+HF_data <- read.csv(csv_file)
+
+```
+# prepare data
+```{r}
+
+str(HF_data)
+HF_data$anaemia <- factor(HF_data$anaemia, levels = c(0 , 1), labels = c("No", "Yes"))
+HF_data$diabetes <- factor(HF_data$diabetes, levels = c(0 , 1), labels = c("No", "Yes"))
+HF_data$high_blood_pressure <- factor(HF_data$high_blood_pressure, levels = c(0 , 1), labels = c("No", "Yes"))
+HF_data$sex <- factor(HF_data$sex, levels = c(0 , 1), labels = c("Female", "Male"))
+HF_data$smoking <- factor(HF_data$smoking, levels = c(0 , 1), labels = c("No", "Yes"))
+HF_data$DEATH_EVENT <- factor(HF_data$DEATH_EVENT, levels = c(0 , 1), labels = c("Alive", "Dead"))
+
+```
+
+# data cleaning
+```{r}
+#1 checking for any missing data
+colSums(is.na(HF_data))
+# No missing data
+#2 checking for outlinears
+#age
+min(HF_data$age)
+max(HF_data$age)
+# No extreme ages
+z_scores <- scale(HF_data$age)  
+outliers <- which(abs(z_scores) > 3) 
+HF_data[outliers, ]  
+# no outliners in ages
+#creatine phosphokinase
+min(HF_data$creatinine_phosphokinase)
+max(HF_data$creatinine_phosphokinase)
+z_scores <- scale(HF_data$creatinine_phosphokinase)  
+outliers <- which(abs(z_scores) > 3) 
+HF_data[outliers, ] 
+# the outliners of CPK still in the biological range for a patient
+#ejection fraction
+min(HF_data$ejection_fraction)
+max(HF_data$ejection_fraction)
+z_scores <- scale(HF_data$ejection_fraction)  
+outliers <- which(abs(z_scores) > 3) 
+HF_data[outliers, ] 
+# ejection fraction of 80 is possible for heart patients
+# plattlets
+min(HF_data$platelets)
+max(HF_data$platelets)
+z_scores <- scale(HF_data$platelets)  
+outliers <- which(abs(z_scores) > 3) 
+HF_data[outliers, ] 
+# serum creatinine
+min(HF_data$serum_creatinine)
+max(HF_data$serum_creatinine)
+z_scores <- scale(HF_data$serum_creatinine)  
+outliers <- which(abs(z_scores) > 3) 
+HF_data[outliers, ] 
+# serum sodium
+min(HF_data$serum_sodium)
+max(HF_data$serum_sodium)
+z_scores <- scale(HF_data$serum_sodium)  
+outliers <- which(abs(z_scores) > 3) 
+HF_data[outliers, ] 
+
+````
+
+#data visualization
+```{r}
+non_anaemic <- subset(HF_data, anaemia == "No")
+anaemic <- subset(HF_data, anaemia == "Yes")
+not_hb <- subset(HF_data, high_blood_pressure == "No")
+hb <- subset(HF_data, high_blood_pressure == "Yes")
+non_diabetic <- subset(HF_data, diabetes == "No")
+diabetic <- subset(HF_data, diabetes == "Yes")
+females <- subset(HF_data, sex == "Female")
+males <- subset(HF_data, sex == "Male")
+non_smokers <- subset(HF_data, smoking == "No")
+smokers <- subset(HF_data, smoking == "Yes")
+dead <- c(nrow(subset(non_anaemic, DEATH_EVENT == "Dead")), nrow(subset(anaemic, DEATH_EVENT == "Dead")), nrow(subset(not_hb, DEATH_EVENT == "Dead")), nrow(subset(hb, DEATH_EVENT == "Dead")), nrow(subset(non_diabetic, DEATH_EVENT == "Dead")), nrow(subset(diabetic, DEATH_EVENT == "Dead")), nrow(subset(females, DEATH_EVENT == "Dead")), nrow(subset(males, DEATH_EVENT == "Dead")), nrow(subset(non_smokers, DEATH_EVENT == "Dead")), nrow(subset(smokers, DEATH_EVENT == "Dead")))
+
+
+
+Alive <- c(nrow(subset(non_anaemic, DEATH_EVENT == "Alive")), nrow(subset(anaemic, DEATH_EVENT == "Alive")), nrow(subset(not_hb, DEATH_EVENT == "Alive")), nrow(subset(hb, DEATH_EVENT == "Alive")), nrow(subset(non_diabetic, DEATH_EVENT == "Alive")), nrow(subset(diabetic, DEATH_EVENT == "Alive")), nrow(subset(females, DEATH_EVENT == "Alive")), nrow(subset(males, DEATH_EVENT == "Alive")), nrow(subset(non_smokers, DEATH_EVENT == "Alive")), nrow(subset(smokers, DEATH_EVENT == "Alive")))
+
+# Statistical quantitative description of the category features
+categorical_features <- data.frame("Feature" = c("Non Anaemic", "Anaemic", "No high blood pressure", "high blood pressure", "Not Diabetic", "Diabetic", "Female", "male", "Non smoker", "smoker"), "total patients" = c(nrow(subset(HF_data, anaemia == "No")), nrow(subset(HF_data, anaemia == "Yes")),nrow(subset(HF_data, high_blood_pressure == "No")), nrow(subset(HF_data, high_blood_pressure == "Yes")), nrow(subset(HF_data, diabetes == "No")), nrow(subset(HF_data, diabetes == "Yes")), nrow(subset(HF_data, sex == "Female")), nrow(subset(HF_data, sex == "Male")), nrow(subset(HF_data, smoking == "No")), nrow(subset(HF_data, smoking == "Yes")) ),  dead, Alive)
+#Statistical quantitative description of the numeric features
+Median <- c(round(median(HF_data$age), 2), round(median(HF_data$creatinine_phosphokinase), 2), round(median(HF_data$ejection_fraction),2), round(median(HF_data$platelets), 2), round(median(HF_data$serum_creatinine),2), round(median(HF_data$serum_sodium), 2), round(median(HF_data$time),2)) 
+Mean <- c(round(mean(HF_data$age),2), round(mean(HF_data$creatinine_phosphokinase), 2), round(mean(HF_data$ejection_fraction), 2), round(mean(HF_data$platelets), 2), round(mean(HF_data$serum_creatinine), 2), round(mean(HF_data$serum_sodium), 2), round(mean(HF_data$time), 2))
+standard_deviation <- c(round(sd(HF_data$age),2), round(sd(HF_data$creatinine_phosphokinase), 2), round(sd(HF_data$ejection_fraction), 2), round(sd(HF_data$platelets), 2), round(sd(HF_data$serum_creatinine), 2), round(sd(HF_data$serum_sodium), 2), round(sd(HF_data$time), 2))
+med_age_dead <- round(median(HF_data$age[HF_data$DEATH_EVENT == "Dead"]), 2)
+med_cpk_dead <- round(median(HF_data$creatinine_phosphokinase[HF_data$DEATH_EVENT == "Dead"]), 2)
+med_ej_dead <- round(median(HF_data$ejection_fraction[HF_data$DEATH_EVENT == "Dead"]), 2)
+med_pl_dead <- round(median(HF_data$platelets[HF_data$DEATH_EVENT == "Dead"]), 2)
+med_ser_dead <- round(median(HF_data$serum_creatinine[HF_data$DEATH_EVENT == "Dead"]), 2)
+med_sod_dead <- round(median(HF_data$serum_sodium[HF_data$DEATH_EVENT == "Dead"]), 2)
+med_time_dead <- round(median(HF_data$time[HF_data$DEATH_EVENT == "Dead"]), 2)
+median_dead <- c(med_age_dead, med_cpk_dead, med_ej_dead, med_pl_dead, med_ser_dead, med_sod_dead, med_time_dead)
+
+med_age_alive <- round(median(HF_data$age[HF_data$DEATH_EVENT == "Alive"]), 2)
+med_cpk_alive<- round(median(HF_data$creatinine_phosphokinase[HF_data$DEATH_EVENT == "Alive"]), 2)
+med_ej_alive <- round(median(HF_data$ejection_fraction[HF_data$DEATH_EVENT == "Alive"]), 2)
+med_pl_alive <- round(median(HF_data$platelets[HF_data$DEATH_EVENT == "Alive"]), 2)
+med_ser_alive <- round(median(HF_data$serum_creatinine[HF_data$DEATH_EVENT == "Alive"]), 2)
+med_sod_alive <- round(median(HF_data$serum_sodium[HF_data$DEATH_EVENT == "Alive"]), 2)
+med_time_alive <- round(median(HF_data$time[HF_data$DEATH_EVENT == "Alive"]), 2)
+median_alive <- c(med_age_alive, med_cpk_alive, med_ej_alive, med_pl_alive, med_ser_alive, med_sod_alive, med_time_alive)
+
+sd_age_dead <- round(sd(HF_data$age[HF_data$DEATH_EVENT == "Dead"]), 2)
+sd_cpk_dead <- round(sd(HF_data$creatinine_phosphokinase[HF_data$DEATH_EVENT == "Dead"]), 2)
+sd_ej_dead <- round(sd(HF_data$ejection_fraction[HF_data$DEATH_EVENT == "Dead"]), 2)
+sd_pl_dead <- round(sd(HF_data$platelets[HF_data$DEATH_EVENT == "Dead"]), 2)
+sd_ser_dead <- round(sd(HF_data$serum_creatinine[HF_data$DEATH_EVENT == "Dead"]), 2)
+sd_sod_dead <- round(sd(HF_data$serum_sodium[HF_data$DEATH_EVENT == "Dead"]), 2)
+sd_time_dead <- round(sd(HF_data$time[HF_data$DEATH_EVENT == "Dead"]), 2)
+sd_dead <- c(sd_age_dead, sd_cpk_dead, sd_ej_dead, sd_pl_dead, sd_ser_dead, sd_sod_dead, sd_time_dead)
+
+sd_age_alive <- round(sd(HF_data$age[HF_data$DEATH_EVENT == "Alive"]), 2)
+sd_cpk_alive <- round(sd(HF_data$creatinine_phosphokinase[HF_data$DEATH_EVENT == "Alive"]), 2)
+sd_ej_alive <- round(sd(HF_data$ejection_fraction[HF_data$DEATH_EVENT == "Alive"]), 2)
+sd_pl_alive <- round(sd(HF_data$platelets[HF_data$DEATH_EVENT == "Alive"]), 2)
+sd_ser_alive <- round(sd(HF_data$serum_creatinine[HF_data$DEATH_EVENT == "Alive"]), 2)
+sd_sod_alive <- round(sd(HF_data$serum_sodium[HF_data$DEATH_EVENT == "Alive"]), 2)
+sd_time_alive <- round(sd(HF_data$time[HF_data$DEATH_EVENT == "Alive"]), 2)
+sd_alive <- c(sd_age_alive, sd_cpk_alive, sd_ej_alive, sd_pl_alive, sd_ser_alive, sd_sod_alive, sd_time_alive)
+
+
+
+
+
+m_age_dead <- round(mean(HF_data$age[HF_data$DEATH_EVENT == "Dead"]), 2)
+m_cpk_dead <- round(mean(HF_data$creatinine_phosphokinase[HF_data$DEATH_EVENT == "Dead"]), 2)
+m_ej_dead <- round(mean(HF_data$ejection_fraction[HF_data$DEATH_EVENT == "Dead"]), 2)
+m_pl_dead <- round(mean(HF_data$platelets[HF_data$DEATH_EVENT == "Dead"]), 2)
+m_ser_dead <- round(mean(HF_data$serum_creatinine[HF_data$DEATH_EVENT == "Dead"]), 2)
+m_sod_dead <- round(mean(HF_data$serum_sodium[HF_data$DEATH_EVENT == "Dead"]), 2)
+m_time_dead <- round(mean(HF_data$time[HF_data$DEATH_EVENT == "Dead"]), 2)
+mean_dead <- c(m_age_dead, m_cpk_dead, m_ej_dead, m_pl_dead, m_ser_dead, m_sod_dead, m_time_dead)
+
+m_age_alive <- round(mean(HF_data$age[HF_data$DEATH_EVENT == "Alive"]), 2)
+m_cpk_alive <- round(mean(HF_data$creatinine_phosphokinase[HF_data$DEATH_EVENT == "Alive"]), 2)
+m_ej_alive <- round(mean(HF_data$ejection_fraction[HF_data$DEATH_EVENT == "Alive"]), 2)
+m_pl_alive <- round(mean(HF_data$platelets[HF_data$DEATH_EVENT == "Alive"]), 2)
+m_ser_alive <- round(mean(HF_data$serum_creatinine[HF_data$DEATH_EVENT == "Alive"]), 2)
+m_sod_alive <- round(mean(HF_data$serum_sodium[HF_data$DEATH_EVENT == "Alive"]), 2)
+m_time_alive <- round(mean(HF_data$time[HF_data$DEATH_EVENT == "Alive"]), 2)
+mean_alive <- c(m_age_alive, m_cpk_alive, m_ej_alive, m_pl_alive, m_ser_alive, m_sod_alive, m_time_alive)
+
+
+
+Feature <- c("age", "Creatinine phosphokinase", "Ejection fraction", "Platelets", "Serum creatinine", "Serum sodium", "Time")
+numerical_features <- data.frame(Feature, Median, Mean, "standard deviation" = standard_deviation, "Dead Median" = median_dead, "Survived Median" = median_alive, "Dead Mean" = mean_dead, "Survived Mean" = mean_alive, "Dead sd" = sd_dead, "survived sd" = sd_alive)
+```
+
+# correlations 
+```{r}
+#correlation between death event and age
+cor_age <- cor(as.numeric(HF_data$DEATH_EVENT), HF_data$age, method = "pearson")
+cor_cpk <- cor(as.numeric(HF_data$DEATH_EVENT), HF_data$creatinine_phosphokinase, method = "pearson")
+cor_ej <- cor(as.numeric(HF_data$DEATH_EVENT), HF_data$ejection_fraction, method = "pearson")
+cor_pl <- cor(as.numeric(HF_data$DEATH_EVENT), HF_data$platelets, method = "pearson")
+cor_sc <- cor(as.numeric(HF_data$DEATH_EVENT), HF_data$serum_creatinine, method = "pearson")
+cor_ss <- cor(as.numeric(HF_data$DEATH_EVENT), HF_data$serum_sodium, method = "pearson")
+cor_bp <- cor(as.numeric(HF_data$DEATH_EVENT), as.numeric(HF_data$high_blood_pressure), method = "pearson")
+cor_a <- cor(as.numeric(HF_data$DEATH_EVENT), as.numeric(HF_data$anaemia), method = "pearson")
+cor_di <- cor(as.numeric(HF_data$DEATH_EVENT), as.numeric(HF_data$diabetes), method = "pearson")
+cor_sex <- cor(as.numeric(HF_data$DEATH_EVENT), as.numeric(HF_data$sex), method = "pearson")
+cor_smok <- cor(as.numeric(HF_data$DEATH_EVENT), as.numeric(HF_data$smoking), method = "pearson")
+correlation_variables <- data.frame("Variable" = c("Age", "CPK", "Ejection Fraction", "Platelets", "Serum Creatinine", "Serum Sodium", "High blood pressure", "Anemia", "Diabetes", "Sex", "Smoking"), "PCC" = c(cor_age, cor_cpk, cor_ej, cor_pl, cor_sc, cor_ss, cor_bp, cor_a, cor_di, cor_sex, cor_smok))
+
+ggplot(correlation_variables, aes(x = Variable, y = PCC, fill = PCC > 0)) +
+  geom_col(show.legend = FALSE) +
+  coord_flip() +  # Flip coordinates for easier reading of variable names
+  labs(title = "Pearson Correlation with DEATH_EVENT",
+       x = "Variable",
+       y = "Correlation Coefficient") +
+  scale_fill_manual(values = c("red", "blue"), labels = c("Negative", "Positive")) +
+  theme_minimal()
+
+
+
+```
+# top 3 correlation
+```{r}
+ggplot(HF_data, aes(x = serum_creatinine, y = ejection_fraction, color = DEATH_EVENT)) +
+    geom_point(alpha = 0.6) +  # Use alpha for better visibility if points overlap
+    labs(title = "Relationship Between Serum Creatinine and Ejection Fraction by Death Event",
+         x = "Serum Creatinine (mg/dL)",
+         y = "Ejection Fraction (%)",
+         color = "Death Event") +
+    scale_color_manual(values = c("red", "blue"), labels = c("Alive", "Dead")) +  # Custom colors for clarity
+    theme_minimal() +
+    theme(legend.position = "right")
+
+```
+
+```{r}
+ggplot(HF_data, aes(x = DEATH_EVENT, y = serum_creatinine, fill = DEATH_EVENT)) +
+  geom_boxplot() +
+  labs(title = "Boxplot of Serum Creatinine by Death Event",
+       x = "Death Event",
+       y = "Serum Creatinine (mg/dL)") +
+  theme_minimal() +
+  scale_fill_brewer(palette = "Set1")
+
+ggplot(HF_data, aes(x = serum_creatinine, fill = DEATH_EVENT)) +
+  geom_density(alpha = 0.5) +
+  labs(title = "Density Plot of Serum Creatinine by Death Event",
+       x = "Serum Creatinine (mg/dL)",
+       y = "Density") +
+  theme_minimal() +
+  scale_fill_brewer(palette = "Set1")
+
+
+
+```
+
+```{r}
+ggplot(HF_data, aes(x = DEATH_EVENT, y = ejection_fraction, fill = DEATH_EVENT)) +
+  geom_boxplot() +
+  labs(title = "Boxplot of Ejection Fraction by Death Event",
+       x = "Death Event",
+       y = "Ejection Fraction (%)") +
+  theme_minimal() +
+  scale_fill_brewer(palette = "Set1")
+
+ggplot(HF_data, aes(x = ejection_fraction, fill = DEATH_EVENT)) +
+  geom_density(alpha = 0.5) +
+  labs(title = "Density Plot of Ejection Fraction by Death Event",
+       x = "Ejection Fraction (%)",
+       y = "Density") +
+  theme_minimal() +
+  scale_fill_brewer(palette = "Set1")
+
+
+
+```
+
+
+```{r}
+
+ggplot(HF_data, aes(x = DEATH_EVENT, y = age, fill = DEATH_EVENT)) +
+  geom_boxplot() +
+  labs(title = "Boxplot of Age by Death Event",
+       x = "Death Event",
+       y = "Age") +
+  scale_fill_brewer(palette = "Set1", name = "Death Event Status") +
+  theme_minimal()
+
+ggplot(HF_data, aes(x = age, fill = DEATH_EVENT, color = DEATH_EVENT)) +
+  geom_density(alpha = 0.4) +  # Semi-transparent fill to see overlapping areas
+  labs(title = "Density Plot of Age by Death Event",
+       x = "Age",
+       y = "Density") +
+  scale_fill_brewer(palette = "Set1", name = "Death Event Status") +
+  scale_color_brewer(palette = "Set1", name = "Death Event Status") +
+  theme_minimal() +
+  theme(legend.position = "right")
+
+
+```
+
+```{r}
+ggplot(HF_data, aes(x = ejection_fraction, y = serum_creatinine, color = DEATH_EVENT)) +
+  geom_point(alpha = 0.6) +
+  labs(title = "Scatter Plot of Ejection Fraction vs Serum Creatinine by Death Event",
+       x = "Ejection Fraction (%)",
+       y = "Serum Creatinine (mg/dL)",
+       color = "Death Event") +
+  theme_minimal() +
+  scale_color_manual(values = c("red", "green"), labels = c("Alive", "Dead")) 
+
+
+
+
+
+```
+\newpage
+# regression model
+```{r}
+# since our data is Binary we will use logistic regression model
+#Generalized Linear Models (GLM): For non-normal distributions of errors.
+# Load the stats package for logistic regression
+
+
+# Fit the logistic regression model
+model <- glm(DEATH_EVENT ~ serum_creatinine + ejection_fraction + age, data = HF_data, family = binomial())
+
+# View model summary
+summary(model)
+
+
+```
+# confidence interval for serum creatinine
+```{r}
+model <- glm(DEATH_EVENT ~ serum_creatinine, data = HF_data, family = binomial())
+coef_summary <- summary(model)$coefficients
+coef_summary
+serum_creatinine_coef <- coef_summary["serum_creatinine", "Estimate"]
+serum_creatinine_se <- coef_summary["serum_creatinine", "Std. Error"]
+z_value <- 1.96  # for 95% confidence
+
+lower_bound <- serum_creatinine_coef - z_value * serum_creatinine_se
+upper_bound <- serum_creatinine_coef + z_value * serum_creatinine_se
+lower_bound
+upper_bound
+confint(model, "serum_creatinine", level = 0.95)
+#Since the interval does not include zero, this suggests that the effect of serum_creatinine on the likelihood of a DEATH_EVENT is statistically significant at the 95% confidence level.
+#The positive values throughout the interval imply that higher levels of serum_creatinine are associated with an increased likelihood of a death event occurring.
+
+```
+# confidence interval for ejection fraction
+```{r}
+model <- glm(DEATH_EVENT ~ ejection_fraction, data = HF_data, family = binomial())
+coef_summary <- summary(model)$coefficients
+# Calculating the 95% Confidence Interval for the coefficient of ejection_fraction
+ejection_fraction_coef <- coef_summary["ejection_fraction", "Estimate"]
+ejection_fraction_se <- coef_summary["ejection_fraction", "Std. Error"]
+z_value <- 1.96  # for 95% confidence
+
+lower_bound <- ejection_fraction_coef - z_value * ejection_fraction_se
+upper_bound <- ejection_fraction_coef + z_value * ejection_fraction_se
+confint(model, "ejection_fraction", level = 0.95)
+#The confidence interval for the ejection_fraction coefficient is entirely below zero, which suggests a negative relationship between ejection_fraction and DEATH_EVENT.
+#This means that as the ejection fraction increases, the likelihood of a death event occurring decreases.
+
+```
+# confidence interval for age
+```{r}
+model <- glm(DEATH_EVENT ~ age, data = HF_data, family = binomial())
+coef_summary <- summary(model)$coefficients
+age_coef <- coef_summary["age", "Estimate"]
+age_se <- coef_summary["age", "Std. Error"]
+z_value <- 1.96  # z-value for 95% CI
+
+lower_bound <- age_coef - z_value * age_se
+upper_bound <- age_coef + z_value * age_se
+confint(model, "age", level = 0.95)
+#The profile likelihood confidence intervals for the relationship between DEATH_EVENT and age that you've obtained are approximately 0.02569 to 0.06924. These results indicate the bounds on the coefficient of age in the logistic regression model, and because the entire interval is positive and does not include zero, this suggests that the relationship between increasing age and the likelihood of a DEATH_EVENT is statistically significant at the 95% confidence level.
+
+```
+
+# our model
+```{r}
+model <- glm(DEATH_EVENT ~ age + serum_creatinine + ejection_fraction, 
+             data = HF_data, family = binomial())
+summary(model)
+coef(model)
+# logistic regression formula =log(p/(1-p)) = -2.35306484 + 0.05173360 * age + 0.66592321 * SC - 0.06999909  *EF
+# p = 1/(1 + e^(-log(p/1-p)))
+```
+# confidence interval for our model
+```{r}
+coef_summary <- summary(model)$coefficients
+calc_ci <- function(coef, se) {
+    z_value <- 1.96  # z-value for 95% CI
+    lower_bound <- coef - z_value * se
+    upper_bound <- coef + z_value * se
+    return(c(lower_bound, upper_bound))
+}
+
+# Calculate confidence intervals for age, serum_creatinine, and ejection_fraction
+ci_age <- calc_ci(coef_summary["age", "Estimate"], coef_summary["age", "Std. Error"])
+ci_serum_creatinine <- calc_ci(coef_summary["serum_creatinine", "Estimate"], coef_summary["serum_creatinine", "Std. Error"])
+ci_ejection_fraction <- calc_ci(coef_summary["ejection_fraction", "Estimate"], coef_summary["ejection_fraction", "Std. Error"])
+
+# Print the confidence intervals
+cat("95% Confidence Interval for Age:", ci_age[1], "to", ci_age[2], "\n")
+cat("95% Confidence Interval for Serum Creatinine:", ci_serum_creatinine[1], "to", ci_serum_creatinine[2], "\n")
+cat("95% Confidence Interval for Ejection Fraction:", ci_ejection_fraction[1], "to", ci_ejection_fraction[2], "\n")
+confint(model, level = 0.95)
+
+
+
+```
+
+# test the model
+```{r}
+new_df <- data.frame(
+  age = HF_data$age,
+  serum_creatinine = HF_data$serum_creatinine,
+  ejection_fraction = HF_data$ejection_fraction
+)
+
+
+```
+```{r}
+predicted_probabilities_model_1 <-predict(model, newdata = new_df, type = "response")
+
+roc_result_model_1 <- roc(HF_data$DEATH_EVENT, predicted_probabilities_model_1)
+
+# Plot the ROC curve
+plot(roc_result, legacy.axes = TRUE)
+plot(roc_result, main = "ROC Curve")
+# Find the best threshold by Youden's J statistic
+best_threshold <- coords(roc_result, "best", ret = "threshold")
+best_threshold
+predicted_classes <- cut(predicted_probabilities_model_1, breaks = c(0, best_threshold, 1), labels = c("Alive", "Dead"))
+
+
+
+table_compare <- data.frame(as.factor(predicted_probabilities_model_1), as.factor(HF_data$DEATH_EVENT), as.factor(predicted_classes))
+predicted_before_adjustment <- cut(predicted_probabilities_model_1, breaks = c(0, 0.5, 1), labels = c("Alive", "Dead"))
+predicted_before_adjustment <- as.factor(predicted_before_adjustment)
+conf_matrix <- confusionMatrix(predicted_before_adjustment, HF_data$DEATH_EVENT)
+print(conf_matrix)
+matrix_df <- as.data.frame(as.table(conf_matrix$table))
+ggplot(matrix_df, aes(x = Prediction, y = Reference, fill = Freq)) +
+  geom_tile(color = "white") +  # Adds borders around the tiles
+  geom_text(aes(label = Freq), vjust = 1) +  # Adds frequency counts
+  scale_fill_gradient(low = "white", high = "steelblue") +  # Color gradient
+  labs(title = "Confusion Matrix", x = "Predicted Label", y = "Actual Label") +
+  theme_minimal() +  # Cleaner theme
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))  # Rotate x-axis labels for better readability
+
+conf_matrix_new <- confusionMatrix(predicted_classes, HF_data$DEATH_EVENT)
+print(conf_matrix_new)
+matrix_df_new <- as.data.frame(as.table(conf_matrix_new$table))
+ggplot(matrix_df_new, aes(x = Prediction, y = Reference, fill = Freq)) +
+  geom_tile(color = "white") +  # Adds borders around the tiles
+  geom_text(aes(label = Freq), vjust = 1) +  # Adds frequency counts
+  scale_fill_gradient(low = "white", high = "steelblue") +  # Color gradient
+  labs(title = "Confusion Matrix", x = "Predicted Label", y = "Actual Label") +
+  theme_minimal() +  # Cleaner theme
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))  # Rotate x-axis labels for better readability
+
+```
+# regression model of serum creatinine and ejection fraction only
+```{r}
+
+model <- glm(DEATH_EVENT ~ serum_creatinine + ejection_fraction, 
+             data = HF_data, family = binomial())
+new_df <- data.frame(
+  age = HF_data$age,
+  serum_creatinine = HF_data$serum_creatinine,
+  ejection_fraction = HF_data$ejection_fraction)
+
+predicted_probabilities <- predict(model, newdata = new_df, type = "response")
+table_classes <- data.frame(predicted_probabilities, HF_data$DEATH_EVENT)
+predicted_before_adjustment <- cut(predicted_probabilities, breaks = c(0, 0.5, 1), labels = c("Alive", "Dead"))
+predicted_before_adjustment <- as.factor(predicted_before_adjustment)
+conf_matrix <- confusionMatrix(predicted_before_adjustment, HF_data$DEATH_EVENT)
+print(conf_matrix)
+
+# View the first few predictions
+
+```
+ 
+# random forest
+```{r}
+# Assuming HF_data is your dataframe and 'DEATH_EVENT' is the binary outcome
+# Splitting data into training and testing sets
+set.seed(123)  # for reproducibility
+training_indices <- sample(1:nrow(HF_data), 0.7 * nrow(HF_data))
+train_data <- HF_data[training_indices, ]
+length(train_data)
+
+test_data <- HF_data[-training_indices, ]
+# Fit a Decision Tree model
+dt_model <- rpart(DEATH_EVENT ~ age + serum_creatinine + ejection_fraction, data = train_data, method = "class")
+
+# Plot the Decision Tree
+rpart.plot(dt_model, main="Decision Tree for DEATH_EVENT", extra=106)  # extra=106 displays split labels, error, and n
+# Fit a Random Forest model
+rf_model <- randomForest(DEATH_EVENT ~ age + serum_creatinine + ejection_fraction, data = train_data, ntree = 500)
+
+# Print model summary
+print(rf_model)
+# Predict with Decision Tree
+dt_predictions <- predict(dt_model, test_data, type = "class")
+
+dt_prediction_all_data <- predict(dt_model, new_df, type = "class")
+dt_prediction_all_data
+dt_conf_matrix_all <- confusionMatrix(dt_prediction_all_data, HF_data$DEATH_EVENT)
+print(dt_conf_matrix)
+
+# Predict with Random Forest
+rf_predictions <- predict(rf_model, test_data, type = "class")
+
+# Load caret for confusion matrices
+library(caret)
+
+# Evaluate Decision Tree
+dt_conf_matrix <- confusionMatrix(dt_predictions, test_data$DEATH_EVENT)
+print(dt_conf_matrix)
+
+# Evaluate Random Forest
+rf_conf_matrix <- confusionMatrix(rf_predictions, test_data$DEATH_EVENT)
+print(rf_conf_matrix)
+
+dt_matrix_df <- as.data.frame(as.table(dt_conf_matrix$table))
+rf_matrix_df <- as.data.frame(as.table(rf_conf_matrix$table))
+ggplot(dt_matrix_df, aes(x = Reference, y = Prediction, fill = Freq)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = Freq), vjust = 1) +
+  scale_fill_gradient(low = "white", high = "steelblue") +
+  labs(title = "Confusion Matrix for Decision Tree", x = "Actual Label", y = "Predicted Label") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+ggplot(rf_matrix_df, aes(x = Reference, y = Prediction, fill = Freq)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = Freq), vjust = 1) +
+  scale_fill_gradient(low = "white", high = "steelblue") +
+  labs(title = "Confusion Matrix for Random Forest", x = "Actual Label", y = "Predicted Label") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+

@@ -1,0 +1,234 @@
+---
+title: "Heart Failure Outcome Prediction"
+author: "Sally Badr"
+subtitle: "UT Dallas coursework (2024) — portfolio revision (2026)"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+## Research question
+
+Can age, serum creatinine and ejection fraction help distinguish observed death events in a heart failure cohort? This notebook revisits my original clinical data analysis and compares three statistical and machine learning models. The code below is an AI-assisted revision of the supplied historical source, which is retained separately.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, fig.width = 8, fig.height = 5)
+library(ggplot2)
+library(caret)
+library(pROC)
+library(rpart)
+library(rpart.plot)
+library(randomForest)
+set.seed(123)
+```
+
+## Load and audit the dataset
+
+The original analysis used the UCI Heart Failure Clinical Records dataset. It contains 299 records and 13 columns, including follow-up time and the observed binary death event. Download instructions are in the repository README.
+
+```{r load-data}
+csv_path <- file.path("data", "heart_failure_clinical_records_dataset.csv")
+if (!file.exists(csv_path)) {
+  stop("Download and extract the UCI CSV into data/ as described in README.md.")
+}
+HF_data <- read.csv(csv_path)
+required <- c("age", "anaemia", "creatinine_phosphokinase", "diabetes",
+              "ejection_fraction", "high_blood_pressure", "platelets",
+              "serum_creatinine", "serum_sodium", "sex", "smoking",
+              "time", "DEATH_EVENT")
+stopifnot(all(required %in% names(HF_data)))
+HF_data <- HF_data[, required]
+stopifnot(all(vapply(HF_data, is.numeric, logical(1))))
+stopifnot(!anyNA(HF_data), all(is.finite(as.matrix(HF_data))))
+str(HF_data)
+colSums(is.na(HF_data))
+binary <- c("anaemia", "diabetes", "high_blood_pressure", "sex", "smoking", "DEATH_EVENT")
+stopifnot(all(vapply(HF_data[binary], function(x) all(x %in% c(0, 1)), logical(1))))
+for (field in setdiff(binary, c("sex", "DEATH_EVENT"))) {
+  HF_data[[field]] <- factor(HF_data[[field]], levels = c(0, 1), labels = c("No", "Yes"))
+}
+HF_data$sex <- factor(HF_data$sex, levels = c(0, 1), labels = c("Female", "Male"))
+HF_data$DEATH_EVENT <- factor(HF_data$DEATH_EVENT, levels = c(0, 1), labels = c("Alive", "Dead"))
+table(HF_data$DEATH_EVENT)
+```
+
+## Split and exploratory analysis
+
+We split before this revision's modeling and descriptive analysis. The original project had already explored the entire cohort to select the three predictors, so the split here is illustrative rather than a new independent validation of feature selection.
+
+```{r split}
+training_indices <- createDataPartition(HF_data$DEATH_EVENT, p = 0.7, list = FALSE)[, 1]
+train_data <- HF_data[training_indices, ]
+test_data <- HF_data[-training_indices, ]
+stopifnot(length(intersect(training_indices, setdiff(seq_len(nrow(HF_data)), training_indices))) == 0)
+stopifnot(all(table(train_data$DEATH_EVENT) > 0), all(table(test_data$DEATH_EVENT) > 0))
+c(training = nrow(train_data), testing = nrow(test_data))
+```
+
+### Outlier audit
+
+The original analysis checked numerical outliers using absolute z-scores above three. We retain plausible values rather than automatically discarding unusual measurements; a z-score is a flag, not proof of bad data.
+
+```{r outliers}
+numeric_fields <- c("age", "creatinine_phosphokinase", "ejection_fraction",
+                    "platelets", "serum_creatinine", "serum_sodium", "time")
+audit <- do.call(rbind, lapply(numeric_fields, function(field) {
+  x <- train_data[[field]]
+  z <- if (sd(x) > 0) as.numeric(scale(x)) else rep(0, length(x))
+  data.frame(feature = field, min = min(x), max = max(x),
+             flagged = sum(abs(z) > 3))
+}))
+knitr::kable(audit)
+```
+
+### Descriptive statistics
+
+```{r summaries}
+categorical_fields <- setdiff(binary, "DEATH_EVENT")
+for (field in categorical_fields) {
+  cat("\n", field, "\n")
+  print(table(train_data[[field]], train_data$DEATH_EVENT))
+}
+summaries <- do.call(rbind, lapply(numeric_fields, function(field) {
+  do.call(rbind, lapply(levels(train_data$DEATH_EVENT), function(status) {
+    x <- train_data[[field]][train_data$DEATH_EVENT == status]
+    data.frame(feature = field, outcome = status, n = length(x),
+               mean = mean(x), median = median(x), sd = sd(x))
+  }))
+}))
+knitr::kable(summaries, digits = 2)
+```
+
+### Correlations and visualizations
+
+For the binary fields, the factor level coding follows the original analysis. Follow-up time is excluded from modeling and feature screening to avoid using information that would not be available at a baseline prediction.
+
+```{r correlations}
+fields <- setdiff(required, c("time", "DEATH_EVENT"))
+outcome <- as.integer(train_data$DEATH_EVENT == "Dead")
+corr <- data.frame(feature = fields, r = vapply(fields, function(field) {
+  cor(as.numeric(train_data[[field]]), outcome, method = "pearson")
+}, numeric(1)))
+ggplot(corr, aes(x = reorder(feature, r), y = r, fill = r > 0)) +
+  geom_col(show.legend = FALSE) + coord_flip() +
+  scale_fill_manual(values = c("#A34B51", "#287D8E")) +
+  labs(title = "Pearson correlation with observed death event",
+       x = NULL, y = "Correlation coefficient") + theme_minimal()
+```
+
+```{r plots}
+features <- c("serum_creatinine", "ejection_fraction", "age")
+for (field in features) {
+  print(ggplot(train_data, aes(x = DEATH_EVENT, y = .data[[field]], fill = DEATH_EVENT)) +
+    geom_boxplot(show.legend = FALSE) + theme_minimal() +
+    labs(title = paste("Distribution of", field), x = "Observed outcome", y = field))
+  print(ggplot(train_data, aes(x = .data[[field]], fill = DEATH_EVENT)) +
+    geom_density(alpha = 0.4) + theme_minimal() +
+    labs(title = paste("Density of", field), x = field, y = "Density"))
+}
+ggplot(train_data, aes(x = serum_creatinine, y = ejection_fraction, color = DEATH_EVENT)) +
+  geom_point(alpha = 0.65) + theme_minimal() +
+  labs(title = "Serum creatinine and ejection fraction", color = "Outcome")
+```
+
+## Logistic regression and confidence intervals
+
+The original project considered single-predictor models and a combined model. These fits are now based on training data only. Confidence intervals describe model associations, not causal effects.
+
+```{r logistic}
+univariable <- setNames(lapply(features, function(field) {
+  glm(reformulate(field, response = "DEATH_EVENT"), data = train_data, family = binomial())
+}), features)
+logistic <- glm(DEATH_EVENT ~ serum_creatinine + ejection_fraction + age,
+                data = train_data, family = binomial())
+summary(logistic)
+coefficient_table <- function(model) {
+  m <- coef(summary(model))
+  data.frame(term = rownames(m), estimate = m[, "Estimate"],
+             lower_95 = m[, "Estimate"] - 1.96 * m[, "Std. Error"],
+             upper_95 = m[, "Estimate"] + 1.96 * m[, "Std. Error"],
+             odds_ratio = exp(m[, "Estimate"]), row.names = NULL)
+}
+for (field in features) {
+  cat("\n", field, "\n")
+  print(coefficient_table(univariable[[field]]))
+}
+knitr::kable(coefficient_table(logistic), digits = 3)
+```
+
+## Decision tree and random forest
+
+```{r models}
+dt_model <- rpart(DEATH_EVENT ~ age + serum_creatinine + ejection_fraction,
+                  data = train_data, method = "class")
+rpart.plot(dt_model, main = "Decision tree", extra = 106)
+set.seed(123)
+rf_model <- randomForest(DEATH_EVENT ~ age + serum_creatinine + ejection_fraction,
+                         data = train_data, ntree = 500, importance = TRUE)
+print(rf_model)
+varImpPlot(rf_model, main = "Random forest variable importance")
+```
+
+## Threshold selection and shared test-set evaluation
+
+All three models are evaluated at a fixed 0.5 threshold. An additional logistic threshold is chosen using Youden's J on training predictions only; this training-derived threshold can be unstable and is exploratory. The test set is not used to fit models or choose the threshold.
+
+```{r evaluation}
+train_prob <- predict(logistic, newdata = train_data, type = "response")
+train_roc <- roc(train_data$DEATH_EVENT, train_prob,
+                 levels = c("Alive", "Dead"), direction = "<", quiet = TRUE)
+best <- coords(train_roc, "best", best.method = "youden", ret = "threshold")
+candidates <- as.numeric(best[["threshold"]])
+candidates <- candidates[is.finite(candidates)]
+threshold <- if (length(candidates)) candidates[which.min(abs(candidates - 0.5))] else 0.5
+probabilities <- list(
+  logistic = predict(logistic, newdata = test_data, type = "response"),
+  decision_tree = predict(dt_model, newdata = test_data, type = "prob")[, "Dead"],
+  random_forest = predict(rf_model, newdata = test_data, type = "prob")[, "Dead"]
+)
+evaluate <- function(prob, cutoff) {
+  pred <- factor(ifelse(prob >= cutoff, "Dead", "Alive"), levels = c("Alive", "Dead"))
+  cm <- confusionMatrix(pred, test_data$DEATH_EVENT, positive = "Dead")
+  curve <- roc(test_data$DEATH_EVENT, prob, levels = c("Alive", "Dead"),
+               direction = "<", quiet = TRUE)
+  list(cm = cm, curve = curve, metrics = c(
+    AUC = as.numeric(auc(curve)), Accuracy = unname(cm$overall["Accuracy"]),
+    Sensitivity = unname(cm$byClass["Sensitivity"]),
+    Specificity = unname(cm$byClass["Specificity"]),
+    Balanced_accuracy = unname(cm$byClass["Balanced Accuracy"])))
+}
+results <- lapply(probabilities, evaluate, cutoff = 0.5)
+results$logistic_youden <- evaluate(probabilities$logistic, threshold)
+metrics <- as.data.frame(do.call(rbind, lapply(results, function(x) x$metrics)))
+metrics$threshold <- c(0.5, 0.5, 0.5, threshold)
+knitr::kable(metrics, digits = 3)
+```
+
+```{r roc-confusion}
+plot(results$logistic$curve, col = "#287D8E", lwd = 2, legacy.axes = TRUE,
+     main = "ROC curves — shared test set")
+plot(results$decision_tree$curve, col = "#A34B51", lwd = 2, add = TRUE)
+plot(results$random_forest$curve, col = "#535D91", lwd = 2, add = TRUE)
+legend("bottomright", legend = c("Logistic", "Decision tree", "Random forest"),
+       col = c("#287D8E", "#A34B51", "#535D91"), lwd = 2, bty = "n")
+for (method in names(results)) {
+  tab <- as.data.frame(results[[method]]$cm$table)
+  print(ggplot(tab, aes(x = Reference, y = Prediction, fill = Freq)) +
+    geom_tile(color = "white") + geom_text(aes(label = Freq)) +
+    scale_fill_gradient(low = "#F5F6F7", high = "#287D8E") +
+    labs(title = paste("Test-set confusion matrix:", method),
+         x = "Observed label", y = "Predicted label") + theme_minimal())
+}
+```
+
+## Interpretation and limitations
+
+This small retrospective cohort is used for an educational analysis, not for clinical prediction. The binary outcome is measured over varying follow-up intervals, so these models are not true censored time-to-event survival models. The three predictors emerged from the original full-cohort exploration; the revised split cannot erase that historical selection. Threshold stability, calibration, external validation and a prespecified analysis plan would be needed for generalizable claims.
+
+## Reproducibility
+
+```{r session-info}
+sessionInfo()
+```
